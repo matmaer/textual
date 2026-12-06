@@ -131,3 +131,42 @@ async def test_run_worker_thread_async() -> None:
         WorkerState.RUNNING,
         WorkerState.SUCCESS,
     ]
+
+
+async def test_wait_for_complete_empty_iterable_in_worker() -> None:
+    """wait_for_complete([]) inside a worker should be a no-op, not deadlock."""
+    completed = False
+
+    class EmptyWaitApp(App[None]):
+        async def worker_task(self) -> None:
+            nonlocal completed
+            await self.workers.wait_for_complete([])
+            completed = True
+
+    app = EmptyWaitApp()
+    async with app.run_test():
+        worker = app.run_worker(app.worker_task)
+        await app.workers.wait_for_complete([worker])
+
+    assert completed
+
+
+async def test_wait_for_complete_empty_iterable_does_not_wait_for_all() -> None:
+    """wait_for_complete([]) should not fall back to waiting for all active workers."""
+    blocker = asyncio.Event()
+    other_finished = False
+
+    class WaitApp(App[None]):
+        async def long_worker(self) -> None:
+            nonlocal other_finished
+            await blocker.wait()
+            other_finished = True
+
+    app = WaitApp()
+    async with app.run_test():
+        app.run_worker(app.long_worker)
+        await asyncio.wait_for(app.workers.wait_for_complete([]), timeout=1.0)
+        assert not other_finished
+        blocker.set()
+        await app.workers.wait_for_complete()
+        assert other_finished
